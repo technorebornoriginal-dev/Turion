@@ -1,0 +1,150 @@
+"""Turion — A fast, safe, zero-dependency Python CLI file organizer."""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+__version__ = "1.0.0"
+
+FILE_CATEGORIES: Dict[str, Tuple[str, ...]] = {
+    "Images": (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp", ".ico", ".tiff"),
+    "Documents": (".pdf", ".doc", ".docx", ".txt", ".rtf", ".odt", ".md"),
+    "Spreadsheets": (".xls", ".xlsx", ".csv", ".ods"),
+    "Presentations": (".ppt", ".pptx", ".odp", ".key"),
+    "Audio": (".mp3", ".wav", ".flac", ".aac", ".ogg", ".m4a", ".wma"),
+    "Video": (".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm"),
+    "Archives": (".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"),
+    "Code": (
+        ".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css",
+        ".java", ".c", ".cpp", ".h", ".cs", ".go", ".rs", ".php",
+        ".rb", ".sh", ".json", ".yaml", ".yml", ".xml", ".sql",
+    ),
+}
+
+
+def get_category(extension: str) -> str:
+    """Return the target category folder name for a given file extension."""
+    ext = extension.lower()
+    for category, extensions in FILE_CATEGORIES.items():
+        if ext in extensions:
+            return category
+    return "Others"
+
+
+def resolve_unique_path(destination: Path) -> Path:
+    """Return a non-colliding file path by appending a numeric suffix if needed."""
+    if not destination.exists():
+        return destination
+
+    stem = destination.stem
+    suffix = destination.suffix
+    parent = destination.parent
+    counter = 1
+
+    while True:
+        candidate = parent / f"{stem}_{counter}{suffix}"
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
+def organize_directory(
+    target_dir: Path,
+    dry_run: bool = False,
+    include_hidden: bool = False,
+) -> List[Tuple[Path, Path]]:
+    """Organize files in target_dir into category subfolders.
+
+    Returns a list of (source_path, destination_path) tuples for every file
+    moved (or planned to move when dry_run=True).
+    """
+    if not target_dir.exists() or not target_dir.is_dir():
+        raise NotADirectoryError(f"Target directory does not exist: {target_dir}")
+
+    actions: List[Tuple[Path, Path]] = []
+
+    for item in sorted(target_dir.iterdir()):
+        if not item.is_file():
+            continue
+        if not include_hidden and item.name.startswith("."):
+            continue
+
+        category = get_category(item.suffix)
+        category_dir = target_dir / category
+        raw_destination = category_dir / item.name
+        destination = resolve_unique_path(raw_destination)
+
+        if not dry_run:
+            category_dir.mkdir(exist_ok=True)
+            shutil.move(str(item), str(destination))
+
+        actions.append((item, destination))
+
+    return actions
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create and configure the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="turion",
+        description="Organize files in a directory into neat category subfolders.",
+    )
+    parser.add_argument(
+        "directory",
+        nargs="?",
+        default=".",
+        help="Path to the directory to organize (default: current directory).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview file moves without modifying the filesystem.",
+    )
+    parser.add_argument(
+        "--include-hidden",
+        action="store_true",
+        help="Include hidden files (starting with '.') in organization.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """CLI entrypoint for Turion."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    target_dir = Path(args.directory).expanduser().resolve()
+
+    try:
+        actions = organize_directory(
+            target_dir=target_dir,
+            dry_run=args.dry_run,
+            include_hidden=args.include_hidden,
+        )
+    except NotADirectoryError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if not actions:
+        print(f"Nothing to organize in: {target_dir}")
+        return 0
+
+    prefix = "[DRY RUN] Would move" if args.dry_run else "Moved"
+    for src, dst in actions:
+        relative_dst = dst.relative_to(target_dir)
+        print(f"{prefix}: {src.name} -> {relative_dst}")
+
+    print(f"\nDone. Total files processed: {len(actions)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
